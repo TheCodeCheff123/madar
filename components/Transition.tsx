@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ComponentProps, type MouseEvent } from "react";
+import { samePath } from "@/lib/content";
 import { Lobes, Wordmark } from "./Mark";
 
 // "cover" hides the page, "open" reveals the next one, "idle" is out of the way.
@@ -40,7 +41,7 @@ export function TransitionProvider({ children }: { children: React.ReactNode }) 
   const go = useCallback(
     (href: string, reload = false) => {
       if (leaving.current) return;
-      if (href === location.pathname) return;
+      if (samePath(href, location.pathname)) return;
       leaving.current = true;
       setPhase("cover");
       setTimeout(() => (reload ? location.assign(href) : router.push(href, { scroll: false })), COVER_MS);

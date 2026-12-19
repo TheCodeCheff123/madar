@@ -2,7 +2,7 @@
 
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { href, UI, WATCHES, type Locale } from "@/lib/content";
+import { href, samePath, UI, WATCHES, type Locale } from "@/lib/content";
 import { Wordmark } from "./Mark";
 import { GoLink } from "./Transition";
 
@@ -83,7 +83,7 @@ export function Header({ locale }: { locale: Locale }) {
           </button>
           <nav className="menu-main">
             {links.map(([to, label], i) => (
-              <GoLink key={to} href={href(locale, to)} style={{ "--i": i } as React.CSSProperties} aria-current={path === href(locale, to) ? "page" : undefined} onClick={href(locale, to) === path ? () => setOpen(false) : leave}>
+              <GoLink key={to} href={href(locale, to)} style={{ "--i": i } as React.CSSProperties} aria-current={samePath(path, href(locale, to)) ? "page" : undefined} onClick={samePath(path, href(locale, to)) ? () => setOpen(false) : leave}>
                 {label[locale]}
               </GoLink>
             ))}

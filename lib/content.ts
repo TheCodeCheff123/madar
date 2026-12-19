@@ -5,7 +5,9 @@ export type Text = Record<Locale, string>;
 // Appointment requests open in the visitor's mail app, addressed here. Replace before launch.
 export const CONTACT_EMAIL = "concierge@madar.example";
 
-export const href = (locale: Locale, path: string) => (locale === "ar" ? path : path === "/" ? "/en" : `/en${path}`);
+export const href = (locale: Locale, path: string) => `${locale === "ar" ? "" : "/en"}${path}`.replace(/\/?$/, "/");
+
+export const samePath = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
 
 export type Watch = {
   slug: Slug;
