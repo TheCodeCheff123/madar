@@ -1,0 +1,113 @@
+<!doctype html><meta charset="utf-8">
+<script type="importmap">{"imports":{"three":"/m/three/build/three.module.js","three/addons/":"/m/three/examples/jsm/","mediabunny":"/m/mediabunny/dist/bundles/mediabunny.mjs"}}</script>
+<script type="module">
+import * as THREE from "three";
+import { FullScreenQuad } from "three/addons/postprocessing/Pass.js";
+import { buildWatch, studioLight } from "./watch.js";
+import { SHOTS } from "./shots.js";
+import { Output, Mp4OutputFormat, BufferTarget, CanvasSource } from "mediabunny";
+
+// Each still is the average of many exposures. Every exposure nudges the pixel grid (clean edges),
+// the lens (depth of field) and one shadow-casting light (soft shadows and occlusion).
+const q = new URLSearchParams(location.search), samples = +q.get("samples") || 96, scale = +q.get("scale") || 1;
+const post = (p, b) => fetch(p, { method: "POST", body: b }), say = (m) => post("/log", m);
+addEventListener("error", (e) => say("ERROR " + e.message)); addEventListener("unhandledrejection", (e) => say("ERROR " + (e.reason?.stack ?? e.reason)));
+
+const renderer = new THREE.WebGLRenderer({ alpha: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.setClearColor(0, 0);
+document.body.append(renderer.domElement);
+const gl = renderer.getContext(), px = new Uint8Array(4);
+gl.getExtension("EXT_float_blend");
+
+const halton = (i, b) => { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; };
+const vertexShader = "varying vec2 v; void main(){ v = uv; gl_Position = vec4(position.xy, 0., 1.); }";
+const addQuad = new FullScreenQuad(new THREE.ShaderMaterial({ uniforms: { t: { value: null } }, vertexShader, fragmentShader: "uniform sampler2D t; varying vec2 v; void main(){ gl_FragColor = min(texture2D(t, v), vec4(24.)); }", blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor, depthTest: false, depthWrite: false, toneMapped: false, transparent: true }));
+const outQuad = new FullScreenQuad(new THREE.ShaderMaterial({ uniforms: { a: { value: null }, o: { value: null }, n: { value: 1 } }, vertexShader, depthTest: false, depthWrite: false, fragmentShader: `uniform sampler2D a, o; uniform float n; varying vec2 v;
+void main(){ vec4 c = texture2D(a, v) / n; vec4 s = texture2D(o, v); float k = clamp(s.r / max(s.g, 1e-4), 0., 1.);
+float al = clamp(c.a, 0., 1.); vec3 col = c.rgb / max(al, 1e-4); col *= mix(.1, 1.08, pow(k, 1.15));
+gl_FragColor = vec4(col, al);
+#include <tonemapping_fragment>
+#include <colorspace_fragment>
+gl_FragColor.rgb *= al; }` }));
+const white = new THREE.MeshLambertMaterial({ color: "#ffffff", side: THREE.DoubleSide });
+
+for (const name of q.get("shots").split(",")) {
+  const s = SHOTS[name], film = q.get("film") === "1", [w, h] = s.size.map((v) => Math.round((v * scale) / 2) * 2), t0 = performance.now();
+  renderer.setSize(w, h); renderer.toneMappingExposure = s.exposure ?? 0.74;
+  const scene = new THREE.Scene(), watch = buildWatch(s.watch);
+  watch.userData.run(s.run ?? 1); scene.add(watch);
+  const pm = new THREE.PMREMGenerator(renderer), env = pm.fromEquirectangular(studioLight(s.light)).texture;
+  const shadowed = new THREE.DirectionalLight("#ff0000", Math.PI), plain = new THREE.DirectionalLight("#00ff00", Math.PI);
+  shadowed.castShadow = true; shadowed.shadow.mapSize.set(2048, 2048); shadowed.shadow.bias = -0.0006; shadowed.shadow.normalBias = 0.03; shadowed.shadow.radius = 1;
+  Object.assign(shadowed.shadow.camera, { left: -34, right: 34, top: 34, bottom: -34, near: 20, far: 220 });
+  scene.add(shadowed, plain, shadowed.target, plain.target);
+  const cam = new THREE.PerspectiveCamera(s.fov, w / h, 1, 600), origin = new THREE.Vector3(), right = new THREE.Vector3(), up = new THREE.Vector3();
+  const focus = new THREE.Vector3(...(s.focus ?? [s.at[0], s.at[1], s.at[2] + 2.5]));
+  const rt = (type) => new THREE.WebGLRenderTarget(w, h, { type, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: type === THREE.HalfFloatType });
+  const frame = rt(THREE.HalfFloatType), sumA = rt(THREE.FloatType), sumO = rt(THREE.FloatType);
+  const keyDir = new THREE.Vector3(-0.45, 0.72, 0.8).normalize();
+  const out = new OffscreenCanvas(w, h), c = out.getContext("2d", { willReadFrequently: !film });
+  const draw = async (phase) => {
+  for (const t of [sumA, sumO]) { renderer.setRenderTarget(t); renderer.clear(); }
+  watch.userData.run((s.run ?? 1) + phase * 8);
+  const sw = Math.sin(phase * Math.PI * 2), cw = 1 - Math.cos(phase * Math.PI * 2), dr = s.drift ?? [0, 0, 0];
+  origin.set(s.cam[0] + dr[0] * sw, s.cam[1] + dr[1] * cw, s.cam[2] + dr[2] * cw);
+  cam.position.copy(origin); cam.clearViewOffset(); cam.lookAt(...s.at); cam.updateMatrixWorld();
+  right.setFromMatrixColumn(cam.matrixWorld, 0); up.setFromMatrixColumn(cam.matrixWorld, 1);
+  for (let i = 1; i <= samples; i++) {
+    const R = Math.sqrt(halton(i, 5)) * (s.dof ?? 0) * 0.5, A = halton(i, 7) * Math.PI * 2;
+    cam.position.copy(origin).addScaledVector(right, Math.cos(A) * R).addScaledVector(up, Math.sin(A) * R);
+    // Aim so that the focus point never moves
+    cam.setViewOffset(w, h, halton(i, 2) - 0.5, halton(i, 3) - 0.5, w, h);
+    const dist = focus.clone().sub(origin).length(), f = h / 2 / Math.tan((s.fov * Math.PI) / 360);
+    cam.view.offsetX -= (Math.cos(A) * R * f) / dist; cam.view.offsetY += (Math.sin(A) * R * f) / dist;
+    cam.updateProjectionMatrix();
+    scene.environment = env; scene.overrideMaterial = null; shadowed.visible = plain.visible = false;
+    renderer.setRenderTarget(frame); renderer.clear(); renderer.render(scene, cam);
+    addQuad.material.uniforms.t.value = frame.texture; renderer.autoClear = false; renderer.setRenderTarget(sumA); addQuad.render(renderer); renderer.autoClear = true;
+    const z = 1 - halton(i, 11) * 0.97, r = Math.sqrt(1 - z * z), p = halton(i, 13) * Math.PI * 2;
+    const d = new THREE.Vector3(Math.cos(p) * r, Math.sin(p) * r, z);
+    if (i % 2) d.multiplyScalar(0.42).add(keyDir).normalize();
+    shadowed.position.copy(d).multiplyScalar(110); plain.position.copy(shadowed.position);
+    scene.environment = null; scene.overrideMaterial = white; shadowed.visible = plain.visible = true;
+    renderer.setRenderTarget(frame); renderer.clear(); renderer.render(scene, cam);
+    addQuad.material.uniforms.t.value = frame.texture; renderer.autoClear = false; renderer.setRenderTarget(sumO); addQuad.render(renderer); renderer.autoClear = true;
+    renderer.setRenderTarget(null); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    if (i % 8 === 0) await new Promise((r) => setTimeout(r));
+  }
+  Object.assign(outQuad.material.uniforms.a, { value: sumA.texture }); outQuad.material.uniforms.o.value = sumO.texture; outQuad.material.uniforms.n.value = samples;
+  renderer.setRenderTarget(null); renderer.clear(); outQuad.render(renderer);
+
+  c.clearRect(0, 0, w, h);
+  if (!s.alpha) {
+    const g = c.createRadialGradient(w / 2, h * 0.46, 0, w / 2, h * 0.5, w * 0.62), a = new THREE.Color(s.sky[0]), b = new THREE.Color(s.sky[1]);
+    for (let i = 0; i <= 12; i++) { const t = i / 12; g.addColorStop(t, `#${a.clone().lerp(b, 1 - Math.pow(1 - t, 2.1)).getHexString()}`); }
+    c.fillStyle = g; c.fillRect(0, 0, w, h);
+  }
+  c.drawImage(renderer.domElement, 0, 0);
+  if (!s.alpha) {
+    // A breath of halation around the brightest metal
+    const b = new OffscreenCanvas(w, h), bc = b.getContext("2d");
+    bc.filter = `brightness(.75) contrast(2.4) blur(${w / 130}px)`; bc.drawImage(out, 0, 0);
+    c.globalCompositeOperation = "screen"; c.globalAlpha = 0.16; c.drawImage(b, 0, 0); c.globalCompositeOperation = "source-over"; c.globalAlpha = 1;
+    if (!film) { const im = c.getImageData(0, 0, w, h), d = im.data; for (let i = 0; i < d.length; i += 4) { const n = (Math.random() - 0.5) * 4; d[i] += n; d[i + 1] += n; d[i + 2] += n; } c.putImageData(im, 0, 0); }
+  }
+  };
+  if (film) {
+    const fps = 25, total = 8 * fps, output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
+    const source = new CanvasSource(out, { codec: "avc", bitrate: 4_200_000, keyFrameInterval: 4 });
+    watch.userData.secondHand.visible = false;
+    output.addVideoTrack(source, { frameRate: fps }); await output.start();
+    for (let f = 0; f < total; f++) {
+      await draw(f / total);
+      if (f === 0) await post(`/save/${name}`, await out.convertToBlob({ type: "image/png" }));
+      await source.add(f / fps, 1 / fps); if (f % 50 === 0) say(`${name} frame ${f}/${total} ${((performance.now() - t0) / 1000).toFixed(0)}s`); }
+    await output.finalize(); await post(`/film/${name}`, output.target.buffer);
+  } else { await draw(0); await post(`/save/${name}`, await out.convertToBlob({ type: "image/png" })); }
+  await say(`${name} done in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+  scene.traverse((o) => o.geometry?.dispose()); for (const t of [frame, sumA, sumO]) t.dispose(); pm.dispose();
+}
+await post("/done");
+</script>
