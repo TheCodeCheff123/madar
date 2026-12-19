@@ -2,6 +2,9 @@ export type Locale = "ar" | "en";
 export type Slug = "suhail" | "thurayya" | "dabaran" | "ayyuq";
 export type Text = Record<Locale, string>;
 
+// The address the site is published at. Share previews use it, so update it if the domain changes.
+export const SITE_URL = "https://usemadar.pages.dev";
+
 // Appointment requests open in the visitor's mail app, addressed here. Replace before launch.
 export const CONTACT_EMAIL = "concierge@madar.example";
 

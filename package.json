@@ -6,9 +6,9 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start",
     "typecheck": "tsc --noEmit",
-    "art": "node studio/render.mjs"
+    "art": "node studio/render.mjs",
+    "brand": "node studio/brand.mjs"
   },
   "dependencies": {
     "next": "16.5.3",
